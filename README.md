@@ -36,6 +36,13 @@ This smart contract provides a comprehensive flood insurance platform that allow
 - Fund withdrawal capabilities
 - Contract statistics tracking
 
+### 🏆 Policyholder Rewards System
+- Earn loyalty points for purchasing and maintaining policies
+- Tiered rewards system: Bronze, Silver, Gold, Platinum
+- Points-based premium discounts up to 20%
+- Streak bonuses for claim-free periods
+- Point redemption for policy discounts
+
 ## 🚀 Quick Start
 
 ### Prerequisites
@@ -51,9 +58,10 @@ clarinet check
 
 ## 📖 Usage Instructions
 
-### 1️⃣ Initialize Risk Zones (Admin Only)
+### 1️⃣ Initialize Risk Zones & Reward Tiers (Admin Only)
 ```clarity
 (contract-call? .Flood-Risk-Insurance initialize-zones)
+(contract-call? .Flood-Risk-Insurance initialize-reward-tiers)
 ```
 
 ### 2️⃣ Set Property Risk Zone (Admin Only)
@@ -81,6 +89,12 @@ clarinet check
 (contract-call? .Flood-Risk-Insurance get-policy-expiry-status u1)
 ```
 
+### 7️⃣ Check Reward Points & Redeem Discounts
+```clarity
+(contract-call? .Flood-Risk-Insurance get-user-rewards tx-sender)
+(contract-call? .Flood-Risk-Insurance redeem-points-for-discount u100 u1)
+```
+
 ## 🏗️ Risk Zones
 
 | Zone ID | Risk Level | Base Premium Rate | Max Coverage |
@@ -90,12 +104,22 @@ clarinet check
 | 3 | 🟠 High Risk | 400 | 500,000 STX |
 | 4 | 🔴 Extreme Risk | 800 | 250,000 STX |
 
+## 🏆 Reward Tiers
+
+| Tier | Name | Min Points | Discount % | Bonus Multiplier |
+|------|------|------------|------------|------------------|
+| 1 | 🥉 Bronze | 0 | 5% | 1x |
+| 2 | 🥈 Silver | 1,000 | 10% | 2x |
+| 3 | 🥇 Gold | 2,500 | 15% | 3x |
+| 4 | 💎 Platinum | 5,000 | 20% | 4x |
+
 ## 📊 Contract Functions
 
 ### Public Functions
 - `initialize-zones()` - Set up initial risk zones
+- `initialize-reward-tiers()` - Set up reward tier system
 - `set-property-zone(address, zone-id)` - Assign property to risk zone
-- `purchase-policy(address, coverage, duration)` - Buy insurance policy
+- `purchase-policy(address, coverage, duration)` - Buy insurance policy (automatically awards points)
 - `file-claim(policy-id, amount, description)` - Submit damage claim
 - `approve-claim(claim-id, amount)` - Approve claim payout
 - `deny-claim(claim-id)` - Reject claim
@@ -105,6 +129,8 @@ clarinet check
 - `withdraw-funds(amount, recipient)` - Withdraw contract funds
 - `emergency-pause-all-policies()` - Emergency stop all policies
 - `batch-approve-claims(claim-ids, amounts)` - Approve multiple claims
+- `redeem-points-for-discount(points, policy-id)` - Use points for policy discounts
+- `update-claim-free-streak(user)` - Update user's claim-free streak (admin only)
 
 ### Read-Only Functions
 - `get-policy(policy-id)` - Get policy details
@@ -118,6 +144,9 @@ clarinet check
 - `can-file-claim(policy-id)` - Check if user can file claim
 - `get-zone-statistics(zone-id)` - Get zone statistics
 - `get-policy-expiry-status(policy-id)` - Get policy expiry details
+- `get-user-rewards(user)` - Get user's reward points and tier info
+- `get-reward-tier(tier-id)` - Get reward tier configuration
+- `get-redemption-history(user)` - Get user's point redemption history
 
 ## 🧪 Testing
 

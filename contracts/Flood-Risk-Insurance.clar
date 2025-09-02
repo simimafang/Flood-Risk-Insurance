@@ -64,6 +64,40 @@
     { exists: bool }
 )
 
+(define-map reward-points
+    { user: principal }
+    {
+        total-points: uint,
+        redeemed-points: uint,
+        tier-level: uint,
+        last-activity-block: uint,
+        consecutive-claim-free-periods: uint,
+    }
+)
+
+(define-map reward-tiers
+    { tier-id: uint }
+    {
+        tier-name: (string-ascii 20),
+        min-points: uint,
+        discount-percentage: uint,
+        bonus-multiplier: uint,
+    }
+)
+
+(define-map point-redemptions
+    { redemption-id: uint }
+    {
+        user: principal,
+        points-used: uint,
+        discount-amount: uint,
+        redeemed-at-block: uint,
+        policy-id: uint,
+    }
+)
+
+(define-data-var next-redemption-id uint u1)
+
 (define-public (initialize-zones)
     (begin
         (asserts! (is-eq tx-sender contract-owner) err-owner-only)
@@ -90,6 +124,37 @@
             base-premium-rate: u800,
             max-coverage: u250000,
             active: true,
+        })
+        (ok true)
+    )
+)
+
+(define-public (initialize-reward-tiers)
+    (begin
+        (asserts! (is-eq tx-sender contract-owner) err-owner-only)
+        (map-set reward-tiers { tier-id: u1 } {
+            tier-name: "Bronze",
+            min-points: u0,
+            discount-percentage: u5,
+            bonus-multiplier: u1,
+        })
+        (map-set reward-tiers { tier-id: u2 } {
+            tier-name: "Silver",
+            min-points: u1000,
+            discount-percentage: u10,
+            bonus-multiplier: u2,
+        })
+        (map-set reward-tiers { tier-id: u3 } {
+            tier-name: "Gold",
+            min-points: u2500,
+            discount-percentage: u15,
+            bonus-multiplier: u3,
+        })
+        (map-set reward-tiers { tier-id: u4 } {
+            tier-name: "Platinum",
+            min-points: u5000,
+            discount-percentage: u20,
+            bonus-multiplier: u4,
         })
         (ok true)
     )
@@ -172,7 +237,10 @@
                 (+ (var-get total-premiums-collected) premium)
             )
 
-            (ok policy-id)
+            (begin
+                (unwrap-panic (award-policy-points tx-sender duration-blocks premium))
+                (ok policy-id)
+            )
         )
     )
 )
@@ -627,5 +695,225 @@
             })
         )
         none
+    )
+)
+
+(define-private (award-policy-points
+        (user principal)
+        (duration-blocks uint)
+        (premium uint)
+    )
+    (let (
+            (current-rewards (default-to {
+                total-points: u0,
+                redeemed-points: u0,
+                tier-level: u1,
+                last-activity-block: u0,
+                consecutive-claim-free-periods: u0,
+            }
+                (map-get? reward-points { user: user })
+            ))
+            (base-points (/ duration-blocks u144))
+            (premium-bonus (/ premium u100000))
+            (tier-multiplier (get bonus-multiplier
+                (default-to {
+                    tier-name: "Bronze",
+                    min-points: u0,
+                    discount-percentage: u5,
+                    bonus-multiplier: u1,
+                }
+                    (map-get? reward-tiers { tier-id: (get tier-level current-rewards) })
+                )))
+            (total-new-points (* (+ base-points premium-bonus) tier-multiplier))
+            (updated-total (+ (get total-points current-rewards) total-new-points))
+            (new-tier (calculate-user-tier updated-total))
+        )
+        (map-set reward-points { user: user } {
+            total-points: updated-total,
+            redeemed-points: (get redeemed-points current-rewards),
+            tier-level: new-tier,
+            last-activity-block: stacks-block-height,
+            consecutive-claim-free-periods: (get consecutive-claim-free-periods current-rewards),
+        })
+        (ok total-new-points)
+    )
+)
+
+(define-private (calculate-user-tier (total-points uint))
+    (if (>= total-points u5000)
+        u4
+        (if (>= total-points u2500)
+            u3
+            (if (>= total-points u1000)
+                u2
+                u1
+            )
+        )
+    )
+)
+
+(define-public (redeem-points-for-discount
+        (points-to-redeem uint)
+        (policy-id uint)
+    )
+    (let (
+            (user-rewards (unwrap! (map-get? reward-points { user: tx-sender }) err-not-found))
+            (available-points (- (get total-points user-rewards) (get redeemed-points user-rewards)))
+            (tier-info (unwrap!
+                (map-get? reward-tiers { tier-id: (get tier-level user-rewards) })
+                err-not-found
+            ))
+            (discount-percentage (get discount-percentage tier-info))
+            (policy-data (unwrap! (map-get? policies { policy-id: policy-id }) err-not-found))
+            (premium-amount (get premium-amount policy-data))
+            (redemption-id (var-get next-redemption-id))
+        )
+        (asserts! (is-eq (get owner policy-data) tx-sender) err-owner-only)
+        (asserts! (>= available-points points-to-redeem) err-insufficient-funds)
+        (asserts! (> points-to-redeem u0) err-invalid-amount)
+
+        (let (
+                (discount-amount (/ (* premium-amount discount-percentage points-to-redeem) u10000))
+                (max-discount (/ premium-amount u2))
+                (final-discount (if (> discount-amount max-discount)
+                    max-discount
+                    discount-amount
+                ))
+            )
+            (asserts!
+                (>= (stx-get-balance (as-contract tx-sender)) final-discount)
+                err-insufficient-funds
+            )
+
+            (try! (as-contract (stx-transfer? final-discount tx-sender tx-sender)))
+
+            (map-set reward-points { user: tx-sender }
+                (merge user-rewards { redeemed-points: (+ (get redeemed-points user-rewards) points-to-redeem) })
+            )
+
+            (map-set point-redemptions { redemption-id: redemption-id } {
+                user: tx-sender,
+                points-used: points-to-redeem,
+                discount-amount: final-discount,
+                redeemed-at-block: stacks-block-height,
+                policy-id: policy-id,
+            })
+
+            (var-set next-redemption-id (+ redemption-id u1))
+            (ok final-discount)
+        )
+    )
+)
+
+(define-public (update-claim-free-streak (user principal))
+    (let (
+            (current-rewards (unwrap! (map-get? reward-points { user: user }) err-not-found))
+            (new-streak (+ (get consecutive-claim-free-periods current-rewards) u1))
+            (bonus-points (if (> new-streak u4)
+                (* new-streak u50)
+                u0
+            ))
+            (updated-total (+ (get total-points current-rewards) bonus-points))
+            (new-tier (calculate-user-tier updated-total))
+        )
+        (asserts! (is-eq tx-sender contract-owner) err-owner-only)
+
+        (map-set reward-points { user: user } {
+            total-points: updated-total,
+            redeemed-points: (get redeemed-points current-rewards),
+            tier-level: new-tier,
+            last-activity-block: stacks-block-height,
+            consecutive-claim-free-periods: new-streak,
+        })
+        (ok new-streak)
+    )
+)
+
+(define-read-only (get-user-rewards (user principal))
+    (match (map-get? reward-points { user: user })
+        rewards-data (let (
+                (tier-info (default-to {
+                    tier-name: "Bronze",
+                    min-points: u0,
+                    discount-percentage: u5,
+                    bonus-multiplier: u1,
+                }
+                    (map-get? reward-tiers { tier-id: (get tier-level rewards-data) })
+                ))
+                (available-points (- (get total-points rewards-data)
+                    (get redeemed-points rewards-data)
+                ))
+            )
+            (ok {
+                total-points: (get total-points rewards-data),
+                available-points: available-points,
+                redeemed-points: (get redeemed-points rewards-data),
+                tier-level: (get tier-level rewards-data),
+                tier-name: (get tier-name tier-info),
+                discount-percentage: (get discount-percentage tier-info),
+                consecutive-claim-free-periods: (get consecutive-claim-free-periods rewards-data),
+                last-activity-block: (get last-activity-block rewards-data),
+            })
+        )
+        err-not-found
+    )
+)
+
+(define-read-only (get-reward-tier (tier-id uint))
+    (map-get? reward-tiers { tier-id: tier-id })
+)
+
+(define-read-only (get-redemption-history (user principal))
+    (let (
+            (redemption-1 (map-get? point-redemptions { redemption-id: u1 }))
+            (redemption-2 (map-get? point-redemptions { redemption-id: u2 }))
+            (redemption-3 (map-get? point-redemptions { redemption-id: u3 }))
+            (redemption-4 (map-get? point-redemptions { redemption-id: u4 }))
+            (redemption-5 (map-get? point-redemptions { redemption-id: u5 }))
+        )
+        (fold filter-user-redemptions
+            (list redemption-1 redemption-2 redemption-3 redemption-4
+                redemption-5) {
+            target-user: user,
+            matching-redemptions: (list),
+        })
+    )
+)
+
+(define-private (filter-user-redemptions
+        (redemption-opt (optional {
+            user: principal,
+            points-used: uint,
+            discount-amount: uint,
+            redeemed-at-block: uint,
+            policy-id: uint,
+        }))
+        (acc {
+            target-user: principal,
+            matching-redemptions: (list 5
+                {
+                user: principal,
+                points-used: uint,
+                discount-amount: uint,
+                redeemed-at-block: uint,
+                policy-id: uint,
+            }),
+        })
+    )
+    (match redemption-opt
+        redemption-data (if (is-eq (get user redemption-data) (get target-user acc))
+            {
+                target-user: (get target-user acc),
+                matching-redemptions: (unwrap!
+                    (as-max-len?
+                        (append (get matching-redemptions acc) redemption-data)
+                        u5
+                    )
+                    acc
+                ),
+            }
+            acc
+        )
+        acc
     )
 )
